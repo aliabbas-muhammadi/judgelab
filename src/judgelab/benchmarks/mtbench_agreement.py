@@ -21,6 +21,8 @@ import enum
 import math
 from collections import Counter, defaultdict
 
+import numpy as np
+from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict
 
 from judgelab.datasets.mtbench import MtbenchSnapshot, MtbenchVote, MtbenchWinner
@@ -67,6 +69,20 @@ def _round(value: float) -> float:
     return round(value, _ROUND)
 
 
+def _resampled_kappa(cells: NDArray[np.intp]) -> float:
+    """Compute Cohen's kappa from a resampled 3-by-3 verdict table."""
+    size = len(Verdict)
+    table = np.bincount(cells, minlength=size * size).reshape(size, size)
+    n = len(cells)
+    observed = int(table.trace()) / n
+    rows: list[int] = table.sum(axis=1).tolist()
+    columns: list[int] = table.sum(axis=0).tolist()
+    expected = sum((a / n) * (b / n) for a, b in zip(rows, columns, strict=True))
+    if math.isclose(expected, 1.0):
+        return math.nan
+    return (observed - expected) / (1.0 - expected)
+
+
 class Metric(BaseModel):
     """Agreement on a set of aligned comparisons."""
 
@@ -110,8 +126,12 @@ def _metric(
     raw = raw_agreement(human, gpt4)
     kappa = cohen_kappa(human, gpt4)
     if n >= 2 and not math.isnan(kappa):
+        # Encode each aligned pair once. The same seeded indices now select whole
+        # pairs without recounting two arrays of strings in Python on every draw.
+        code = {verdict: i for i, verdict in enumerate(Verdict)}
+        cells = [code[h] * len(Verdict) + code[g] for h, g in zip(human, gpt4, strict=True)]
         low, high = bootstrap_ci(
-            cohen_kappa, human, gpt4, confidence=confidence, n_resamples=n_resamples, seed=seed
+            _resampled_kappa, cells, confidence=confidence, n_resamples=n_resamples, seed=seed
         )
     else:
         low = high = math.nan

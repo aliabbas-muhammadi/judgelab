@@ -1,9 +1,12 @@
 """Tests for the MT-Bench GPT-4-vs-human agreement computation."""
 
+import math
+
 import pytest
 
 from judgelab.benchmarks import compute_agreement
 from judgelab.datasets.mtbench import MtbenchSnapshot, MtbenchVote, MtbenchWinner, load_snapshot
+from judgelab.stats import bootstrap_ci, cohen_kappa
 
 W = MtbenchWinner
 
@@ -87,6 +90,35 @@ def test_deterministic_with_seed() -> None:
     first = compute_agreement(snapshot, n_resamples=200, seed=0)
     second = compute_agreement(snapshot, n_resamples=200, seed=0)
     assert first == second
+
+
+@pytest.mark.parametrize(("seed", "confidence"), [(0, 0.95), (17, 0.8)])
+def test_intervals_match_paired_label_bootstrap(seed: int, confidence: float) -> None:
+    # Unequal margins, disagreements in both directions, and ties on either side.
+    human = [W.MODEL_A, W.MODEL_B, W.MODEL_A, W.MODEL_B, W.TIE, W.TIE, W.MODEL_A] * 5
+    gpt4 = [W.MODEL_A, W.MODEL_A, W.MODEL_B, W.MODEL_B, W.MODEL_B, W.TIE, W.TIE] * 5
+    snapshot = _snap(
+        tuple(_vote(i, "a", "b", h) for i, h in enumerate(human)),
+        tuple(_vote(i, "a", "b", g) for i, g in enumerate(gpt4)),
+    )
+    result = compute_agreement(snapshot, n_resamples=113, seed=seed, confidence=confidence)
+    pairs = list(zip(human, gpt4, strict=True))
+    decisive = [pair for pair in pairs if W.TIE not in pair]
+    for metric, sample in ((result.with_ties, pairs), (result.ties_excluded, decisive)):
+        a, b = zip(*sample, strict=True)
+        low, high = bootstrap_ci(
+            cohen_kappa, a, b, n_resamples=113, seed=seed, confidence=confidence
+        )
+        assert (metric.kappa_ci_low, metric.kappa_ci_high) == (round(low, 4), round(high, 4))
+
+
+def test_undefined_resample_propagates_to_interval() -> None:
+    # Perfect overall agreement, but drawing either pair twice makes kappa undefined.
+    votes = (_vote(1, "a", "b", W.MODEL_A), _vote(2, "a", "b", W.MODEL_B))
+    result = compute_agreement(_snap(votes, votes), n_resamples=20, seed=0)
+    assert result.with_ties.cohen_kappa == 1.0
+    assert math.isnan(result.with_ties.kappa_ci_low)
+    assert math.isnan(result.with_ties.kappa_ci_high)
 
 
 def test_real_snapshot_structural_sanity() -> None:
