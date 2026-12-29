@@ -60,7 +60,12 @@ def _request_hash(
 
 def _check_protocol(config: ExperimentConfig, examples: Sequence[Example]) -> None:
     protocol = config.judge.protocol.value
+    seen: set[str] = set()
     for example in examples:
+        # Trials are keyed by example id, so a repeat would be skipped as already judged.
+        if example.id in seen:
+            raise ValueError(f"duplicate example id {example.id!r}")
+        seen.add(example.id)
         if example.task_type.value != protocol:
             raise ValueError(
                 f"example {example.id!r} is {example.task_type.value} but the judge is {protocol}"
@@ -90,6 +95,8 @@ def run_experiment(
             created_at=now,
         )
     )
+    # A stored run keeps its old status, so a rerun that stops early would still read complete.
+    store.set_status(run_fingerprint, RunStatus.RUNNING)
     for example in examples:
         order = _presentation_order(config, example)
         for repeat_index in range(config.n_repeats):

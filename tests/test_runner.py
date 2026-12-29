@@ -4,14 +4,15 @@ import hashlib
 
 import pytest
 
-from judgelab.providers import FakeProvider
+from judgelab.providers import FakeProvider, JudgeRequest
 from judgelab.runner import run_experiment
-from judgelab.store import RunStore
+from judgelab.store import RunStore, StoreConflictError
 from judgelab.types import (
     CandidateResponse,
     Example,
     ExperimentConfig,
     Judge,
+    JudgeOutput,
     JudgeVersion,
     Protocol,
     RunStatus,
@@ -133,3 +134,36 @@ def test_pointwise_run_scores_every_trial() -> None:
     trials = store.load_trials(fp)
     assert len(trials) == 4
     assert all(t.output.pointwise_score is not None for t in trials)
+
+
+def test_duplicate_example_ids_are_rejected() -> None:
+    first, second = _examples(2)
+    with pytest.raises(ValueError, match="duplicate example id"):
+        run_experiment(
+            _config(),
+            [first, second.model_copy(update={"id": first.id})],
+            FakeProvider(),
+            RunStore(),
+        )
+
+
+def test_resuming_with_a_different_example_count_is_refused() -> None:
+    store = RunStore()
+    run_experiment(_config(), _examples(2), FakeProvider(), store)
+    with pytest.raises(StoreConflictError, match="2 examples"):
+        run_experiment(_config(), _examples(3), FakeProvider(), store)
+
+
+def test_interrupted_rerun_is_not_left_complete() -> None:
+    class Broken(FakeProvider):
+        def judge(self, request: JudgeRequest) -> JudgeOutput:
+            raise RuntimeError("provider down")
+
+    store = RunStore()
+    fp = run_experiment(_config(), _examples(2), FakeProvider(), store)
+    store._conn.execute("DELETE FROM trials")
+    with pytest.raises(RuntimeError, match="provider down"):
+        run_experiment(_config(), _examples(2), Broken(), store)
+    run = store.load_run(fp)
+    assert run is not None
+    assert run.status is RunStatus.RUNNING
