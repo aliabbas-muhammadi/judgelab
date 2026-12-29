@@ -76,12 +76,17 @@ class RunStore:
         fp = fingerprint(run.config)
         config_json = run.config.model_dump_json()
         existing = self._conn.execute(
-            "SELECT config_json FROM runs WHERE fingerprint = ?", (fp,)
+            "SELECT config_json, n_examples FROM runs WHERE fingerprint = ?", (fp,)
         ).fetchone()
         if existing is not None:
             if existing["config_json"] != config_json:
                 raise StoreConflictError(
                     f"run {fp} already stored with a different config; refusing to overwrite"
+                )
+            if existing["n_examples"] != run.n_examples:
+                raise StoreConflictError(
+                    f"run {fp} already stored with {existing['n_examples']} examples, "
+                    f"not {run.n_examples}; refusing to overwrite"
                 )
             return fp
         created = run.created_at.isoformat() if run.created_at is not None else None
